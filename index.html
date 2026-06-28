@@ -442,6 +442,12 @@
   // === M5 === invalidate after initial layout so Leaflet sizes the flex tile
   map.invalidateSize();
 
+  // === fix === control panel floats over the map; stop its clicks/scroll from
+  // reaching the map (otherwise pressing a button also drops a route point).
+  const controlPanelEl = document.getElementById("control-panel");
+  L.DomEvent.disableClickPropagation(controlPanelEl);
+  L.DomEvent.disableScrollPropagation(controlPanelEl);
+
   // ─── Geolocation ─────────────────────────────────────────────────────────────
 
   function initLocation() {
