@@ -1,0 +1,1305 @@
+<!DOCTYPE html>
+<!--
+  러닝 루트 엘리베이션 뷰어 — M3 + M5
+  M0: click-to-draw route on a Leaflet map, undo/clear, live distance.
+  M1: resample route, fetch elevation from Open-Meteo, draw Canvas chart.
+  M2: map↔chart hover using state.profile and chartGeom.
+  M3: stats + ETA with split 분/초 pace input.
+  M5: responsive flex layout (map top / chart-panel bottom).
+-->
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>러닝 루트 뷰어</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    /* === M5 === vertical flex stack */
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+    }
+
+    /* === M5 === map is the top flex region; position:relative anchors the control overlay */
+    #map {
+      flex: 1 1 auto;
+      min-height: 0;
+      position: relative;
+    }
+
+    /* === M5 === draw control panel: absolute overlay inside #map */
+    #control-panel {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 1000;
+      background: rgba(255, 255, 255, 0.95);
+      border-radius: 10px;
+      padding: 12px 16px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+      min-width: 170px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    #control-panel h1 {
+      font-size: 13px;
+      font-weight: 700;
+      color: #333;
+      letter-spacing: -0.2px;
+    }
+
+    #distance-display {
+      font-size: 15px;
+      font-weight: 600;
+      color: #1a73e8;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-row button {
+      flex: 1;
+      padding: 7px 4px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    #btn-undo {
+      background: #f0f4ff;
+      color: #1a73e8;
+    }
+    #btn-undo:hover {
+      background: #dce8ff;
+    }
+
+    #btn-clear {
+      background: #fff0f0;
+      color: #d93025;
+    }
+    #btn-clear:hover {
+      background: #ffd9d6;
+    }
+
+    #hint {
+      font-size: 11px;
+      color: #888;
+      line-height: 1.4;
+    }
+
+    /* === M1 === */
+    #btn-profile {
+      background: #e8f5e9;
+      color: #2e7d32;
+      width: 100%;
+      padding: 7px 4px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    #btn-profile:hover:not(:disabled) {
+      background: #c8e6c9;
+    }
+    #btn-profile:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    #profile-status {
+      font-size: 11px;
+      color: #555;
+      min-height: 14px;
+    }
+
+    /* === M5 === chart panel: bottom flex region, hidden until profile is ready */
+    #chart-panel {
+      flex: 0 0 auto;
+      z-index: 500;
+      background: rgba(255, 255, 255, 0.97);
+      box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.15);
+      padding: 10px 16px 8px 16px;
+      display: none; /* hidden until first render */
+      max-height: 340px;
+      overflow-y: auto;
+    }
+
+    #chart-panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+
+    #chart-panel-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #333;
+    }
+
+    #btn-chart-close {
+      background: none;
+      border: none;
+      font-size: 14px;
+      cursor: pointer;
+      color: #888;
+      line-height: 1;
+      padding: 0 2px;
+    }
+    #btn-chart-close:hover {
+      color: #333;
+    }
+
+    #elevation-canvas {
+      display: block;
+      width: 100%;
+      /* height controlled via JS for HiDPI */
+    }
+
+    /* === M3 === */
+    #stats-panel {
+      display: none; /* hidden until profile is ready */
+      background: rgba(248, 250, 255, 0.98);
+      border-radius: 8px;
+      border: 1px solid #dde3f0;
+      padding: 10px 14px;
+      margin-bottom: 8px;
+    }
+
+    #stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px 10px;
+    }
+
+    .stat-item {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .stat-label {
+      font-size: 10px;
+      color: #777;
+      line-height: 1.2;
+    }
+
+    .stat-value {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1a1a1a;
+    }
+
+    #stats-time-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid #e8eaf0;
+      flex-wrap: wrap;
+    }
+
+    #stats-time-label-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    #pace-label {
+      font-size: 11px;
+      color: #555;
+      white-space: nowrap;
+    }
+
+    /* === M5 / Change A === split pace inputs */
+    .pace-inputs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .pace-inputs input[type="number"] {
+      width: 44px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid #c5cae9;
+      border-radius: 4px;
+      padding: 3px 6px;
+      color: #333;
+      text-align: center;
+      outline: none;
+      /* hide spinners */
+      -moz-appearance: textfield;
+    }
+    .pace-inputs input[type="number"]::-webkit-outer-spin-button,
+    .pace-inputs input[type="number"]::-webkit-inner-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+    .pace-inputs input[type="number"]:focus {
+      border-color: #1a73e8;
+    }
+    .pace-inputs .pace-unit {
+      font-size: 11px;
+      color: #555;
+    }
+
+    #finish-time-display {
+      font-size: 14px;
+      font-weight: 700;
+      color: #2e7d32;
+      white-space: nowrap;
+    }
+
+    #pace-readback {
+      font-size: 11px;
+      color: #888;
+      white-space: nowrap;
+    }
+    /* === /M3 === */
+
+    /* === M5 === desktop: constrain panel height, stats as a row */
+    @media (min-width: 641px) {
+      #chart-panel {
+        max-height: 300px;
+      }
+      #stats-grid {
+        grid-template-columns: repeat(6, 1fr);
+      }
+    }
+
+    /* === M5 === mobile: comfortable touch targets, compact stats */
+    @media (max-width: 640px) {
+      #stats-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .pace-inputs input[type="number"] {
+        width: 52px;
+        font-size: 14px;
+        padding: 6px 8px;
+      }
+      #finish-time-display {
+        font-size: 15px;
+      }
+      #stats-time-row {
+        gap: 8px;
+      }
+      #btn-undo, #btn-clear {
+        padding: 10px 4px;
+        font-size: 14px;
+      }
+      #btn-profile {
+        padding: 10px 4px;
+        font-size: 14px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+<!-- === M5 === top-level flex container -->
+<div id="app">
+
+  <!-- === M5 === map region: flex:1, control panel floats inside it -->
+  <div id="map">
+    <div id="control-panel">
+      <h1>러닝 루트 뷰어</h1>
+      <div id="distance-display">거리: 0.00 km</div>
+      <div class="btn-row">
+        <button id="btn-undo">되돌리기</button>
+        <button id="btn-clear">전체 지우기</button>
+      </div>
+      <!-- === M1 === -->
+      <button id="btn-profile">고도 프로필 그리기</button>
+      <div id="profile-status"></div>
+      <!-- /M1 -->
+      <div id="hint">지도를 클릭해 경로를 그려보세요.</div>
+    </div>
+  </div>
+
+  <!-- === M1 / M5 === elevation chart panel: flex:0 0 auto at bottom -->
+  <div id="chart-panel">
+    <div id="chart-panel-header">
+      <span id="chart-panel-title">고도 프로필</span>
+      <button id="btn-chart-close" title="닫기">✕</button>
+    </div>
+    <!-- === M3: summary stats panel === -->
+    <div id="stats-panel">
+      <div id="stats-grid">
+        <div class="stat-item">
+          <span class="stat-label">총 거리</span>
+          <span class="stat-value" id="stat-total-km">—</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">누적 상승</span>
+          <span class="stat-value" id="stat-gain">—</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">누적 하강</span>
+          <span class="stat-value" id="stat-loss">—</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">최고 고도</span>
+          <span class="stat-value" id="stat-max-elev">—</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">최저 고도</span>
+          <span class="stat-value" id="stat-min-elev">—</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">평균 경사 (상승÷거리)</span>
+          <span class="stat-value" id="stat-avg-grade">—</span>
+        </div>
+      </div>
+      <div id="stats-time-row">
+        <!-- === Change A === split pace input: 분 / 초 -->
+        <span id="pace-label">평지 페이스</span>
+        <div class="pace-inputs">
+          <input id="pace-min" type="number" value="6" min="0" max="59" />
+          <span class="pace-unit">분</span>
+          <input id="pace-sec" type="number" value="0" min="0" max="59" />
+          <span class="pace-unit">초</span>
+        </div>
+        <span id="pace-readback">6분 00초/km</span>
+        <span id="finish-time-display">예상 완주: —</span>
+      </div>
+    </div>
+    <!-- === /M3 === -->
+    <canvas id="elevation-canvas"></canvas>
+  </div>
+
+</div><!-- /#app -->
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+  // ─── M0: Running Route Elevation Viewer ──────────────────────────────────────
+  // Route state is kept centralized here so M1 can extend without touching DOM.
+
+  /** Centralized route state */
+  const state = {
+    points: [],      // Array of { lat, lng }
+    markers: [],     // Leaflet CircleMarker per point
+    polyline: null,  // Single Leaflet Polyline (created on first point)
+    // === M1 ===
+    profile: null,   // Array of { distKm, elevM } — built by fetchElevationProfile()
+    // chartGeom is set by drawProfileChart() so M2 can reuse pixel mapping:
+    // { marginL, marginR, marginT, marginB, xScale(distKm)->px, yScale(elevM)->px }
+    chartGeom: null, // M2 hook: read this to overlay hover marker on the canvas
+  };
+
+  // ─── Map setup ───────────────────────────────────────────────────────────────
+
+  const map = L.map("map", { zoomControl: true });
+
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19,
+  }).addTo(map);
+
+  // === Change B === Korea as default / fallback view (no maxBounds)
+  const DEFAULT_LAT  = 36.5;
+  const DEFAULT_LNG  = 127.8;
+  const DEFAULT_ZOOM = 7;
+  const ROUTE_ZOOM   = 14;
+
+  // === Change B === set initial Korea view synchronously so the map renders
+  // immediately (geolocation below may recenter). Without this the map has no
+  // view until the async geolocation resolves → blank gray tiles for up to 6s.
+  map.setView([DEFAULT_LAT, DEFAULT_LNG], DEFAULT_ZOOM);
+
+  // === M5 === invalidate after initial layout so Leaflet sizes the flex tile
+  map.invalidateSize();
+
+  // ─── Geolocation ─────────────────────────────────────────────────────────────
+
+  function initLocation() {
+    if (!navigator.geolocation) {
+      // === Change B === fallback to Korea
+      map.setView([DEFAULT_LAT, DEFAULT_LNG], DEFAULT_ZOOM);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        map.setView([pos.coords.latitude, pos.coords.longitude], ROUTE_ZOOM);
+      },
+      () => {
+        // === Change B === denied/timeout → Korea
+        map.setView([DEFAULT_LAT, DEFAULT_LNG], DEFAULT_ZOOM);
+      },
+      { timeout: 6000, maximumAge: 60000 }
+    );
+  }
+
+  initLocation();
+
+  // ─── Haversine distance (km) between two {lat,lng} points ────────────────────
+
+  function haversine(a, b) {
+    const R = 6371; // Earth radius in km
+    const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+    const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+    const sinLat = Math.sin(dLat / 2);
+    const sinLng = Math.sin(dLng / 2);
+    const c =
+      sinLat * sinLat +
+      Math.cos((a.lat * Math.PI) / 180) *
+        Math.cos((b.lat * Math.PI) / 180) *
+        sinLng * sinLng;
+    return R * 2 * Math.atan2(Math.sqrt(c), Math.sqrt(1 - c));
+  }
+
+  // ─── Distance helpers ─────────────────────────────────────────────────────────
+
+  function recomputeDistance() {
+    let total = 0;
+    for (let i = 1; i < state.points.length; i++) {
+      total += haversine(state.points[i - 1], state.points[i]);
+    }
+    return total;
+  }
+
+  function updateDistanceDisplay() {
+    const km = recomputeDistance();
+    document.getElementById("distance-display").textContent =
+      "거리: " + km.toFixed(2) + " km";
+  }
+
+  // ─── Map drawing ─────────────────────────────────────────────────────────────
+
+  /** Sync the single polyline to current state.points */
+  function redraw() {
+    const latlngs = state.points.map((p) => [p.lat, p.lng]);
+
+    if (state.points.length < 2) {
+      // Remove polyline when fewer than 2 points
+      if (state.polyline) {
+        map.removeLayer(state.polyline);
+        state.polyline = null;
+      }
+    } else if (state.polyline) {
+      state.polyline.setLatLngs(latlngs);
+    } else {
+      state.polyline = L.polyline(latlngs, {
+        color: "#1a73e8",
+        weight: 4,
+        opacity: 0.85,
+      }).addTo(map);
+    }
+    // === M2 === re-attach polyline hover after every redraw
+    attachPolylineHover();
+  }
+
+  // ─── Core route actions ───────────────────────────────────────────────────────
+
+  function addPoint(latlng) {
+    const point = { lat: latlng.lat, lng: latlng.lng };
+    state.points.push(point);
+
+    const marker = L.circleMarker([point.lat, point.lng], {
+      radius: 5,
+      color: "#1a73e8",
+      fillColor: "#ffffff",
+      fillOpacity: 1,
+      weight: 2,
+    }).addTo(map);
+    state.markers.push(marker);
+
+    redraw();
+    updateDistanceDisplay();
+  }
+
+  function undo() {
+    if (state.points.length === 0) return;
+
+    state.points.pop();
+
+    const lastMarker = state.markers.pop();
+    if (lastMarker) map.removeLayer(lastMarker);
+
+    redraw();
+    updateDistanceDisplay();
+    // === M1 === stale profile after undo
+    clearProfile();
+  }
+
+  function clearAll() {
+    // Remove all markers
+    state.markers.forEach((m) => map.removeLayer(m));
+    state.markers = [];
+
+    // Remove polyline
+    if (state.polyline) {
+      map.removeLayer(state.polyline);
+      state.polyline = null;
+    }
+
+    state.points = [];
+    updateDistanceDisplay();
+    // === M1 === clear stale profile
+    clearProfile();
+  }
+
+  // ─── Event bindings ───────────────────────────────────────────────────────────
+
+  map.on("click", (e) => addPoint(e.latlng));
+
+  document.getElementById("btn-undo").addEventListener("click", undo);
+  document.getElementById("btn-clear").addEventListener("click", clearAll);
+
+  // =============================================================================
+  // === M1: Resample → Elevation fetch → Canvas chart ===========================
+  // =============================================================================
+
+  const MAX_SAMPLES    = 400;  // hard cap on Open-Meteo requests
+  const DEFAULT_STEP_M = 75;   // desired spacing in metres
+  const BATCH_SIZE     = 100;  // Open-Meteo max coords per request
+  const CHART_CSS_HEIGHT = 200; // CSS px height of the canvas
+
+  // ─── Resample route at even spacing ──────────────────────────────────────────
+
+  /**
+   * Walk the polyline segment by segment, emitting one sample point every
+   * stepMeters along the path (linear interpolation between vertices).
+   * Always includes the first and last point.
+   * Returns Array of { lat, lng, cumMeters }.
+   */
+  function resampleRoute(points, stepMeters) {
+    if (points.length < 2) return [];
+
+    // Compute total length and possibly increase step to stay within MAX_SAMPLES
+    let totalM = 0;
+    for (let i = 1; i < points.length; i++) {
+      totalM += haversine(points[i - 1], points[i]) * 1000;
+    }
+    if (totalM / stepMeters > MAX_SAMPLES) {
+      stepMeters = totalM / MAX_SAMPLES;
+    }
+
+    const samples = [];
+    let cumMeters = 0;
+    let nextSampleAt = 0; // next cumulative distance where we want a sample
+
+    // Always include the first point
+    samples.push({ lat: points[0].lat, lng: points[0].lng, cumMeters: 0 });
+    nextSampleAt = stepMeters;
+
+    for (let i = 1; i < points.length; i++) {
+      const segStart = points[i - 1];
+      const segEnd   = points[i];
+      const segLenM  = haversine(segStart, segEnd) * 1000;
+
+      if (segLenM === 0) continue;
+
+      // Emit samples that fall within this segment
+      while (nextSampleAt <= cumMeters + segLenM) {
+        const t = (nextSampleAt - cumMeters) / segLenM; // 0..1 along segment
+        const lat = segStart.lat + t * (segEnd.lat - segStart.lat);
+        const lng = segStart.lng + t * (segEnd.lng - segStart.lng);
+        samples.push({ lat, lng, cumMeters: nextSampleAt });
+        nextSampleAt += stepMeters;
+      }
+
+      cumMeters += segLenM;
+    }
+
+    // Always include the last point (deduplicate if very close)
+    const last = points[points.length - 1];
+    const prev = samples[samples.length - 1];
+    const gapM = Math.hypot(last.lat - prev.lat, last.lng - prev.lng) * 111000;
+    if (gapM > 1) {
+      samples.push({ lat: last.lat, lng: last.lng, cumMeters: totalM });
+    } else {
+      // Update the last sample's cumMeters to the true total
+      prev.cumMeters = totalM;
+    }
+
+    return samples;
+  }
+
+  // ─── Elevation fetch (Open-Meteo) ─────────────────────────────────────────────
+
+  /**
+   * Fetch elevation for an array of {lat, lng} from Open-Meteo in BATCH_SIZE
+   * chunks. Returns flat array of elevation values (metres), aligned to input.
+   * Throws on network/parse errors.
+   */
+  async function fetchElevations(samples) {
+    const elevations = [];
+
+    for (let start = 0; start < samples.length; start += BATCH_SIZE) {
+      const batch = samples.slice(start, start + BATCH_SIZE);
+      const lats  = batch.map((s) => s.lat.toFixed(6)).join(",");
+      const lngs  = batch.map((s) => s.lng.toFixed(6)).join(",");
+      const url   = `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`;
+
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        throw new Error(`Open-Meteo 응답 오류: ${resp.status} ${resp.statusText}`);
+      }
+      const json = await resp.json();
+      if (!Array.isArray(json.elevation)) {
+        throw new Error("Open-Meteo 응답 형식 오류");
+      }
+      elevations.push(...json.elevation);
+    }
+
+    return elevations;
+  }
+
+  // ─── Status / loading helpers ─────────────────────────────────────────────────
+
+  function setStatus(msg, isError) {
+    const el = document.getElementById("profile-status");
+    el.textContent = msg;
+    el.style.color = isError ? "#d93025" : "#555";
+  }
+
+  function setBtnDisabled(disabled) {
+    document.getElementById("btn-profile").disabled = disabled;
+  }
+
+  // ─── Clear profile state & hide chart ────────────────────────────────────────
+
+  function clearProfile() {
+    state.profile   = null;
+    state.chartGeom = null;
+    setStatus("");
+    document.getElementById("chart-panel").style.display = "none";
+    // === M5 === map region expands; tell Leaflet
+    requestAnimationFrame(() => map.invalidateSize());
+    // === M3 === hide stats panel and blank values
+    document.getElementById("stats-panel").style.display = "none";
+    document.getElementById("finish-time-display").textContent = "예상 완주: —";
+    document.getElementById("pace-readback").textContent = "";
+    // Clear canvas to avoid stale paint
+    const canvas = document.getElementById("elevation-canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // === M2 === hide hover marker if it exists
+    setHoverMarker(null);
+  }
+
+  // ─── Main M1 pipeline (button handler) ───────────────────────────────────────
+
+  async function buildElevationProfile() {
+    if (state.points.length < 2) {
+      setStatus("점을 2개 이상 찍으세요", true);
+      return;
+    }
+
+    setBtnDisabled(true);
+    setStatus("고도 불러오는 중…");
+    document.getElementById("chart-panel").style.display = "block";
+    // === M5 === chart panel appeared; map shrinks — fix Leaflet
+    requestAnimationFrame(() => map.invalidateSize());
+
+    try {
+      // 1. Resample
+      const samples = resampleRoute(state.points, DEFAULT_STEP_M);
+
+      // 2. Fetch elevations
+      const elevations = await fetchElevations(samples);
+
+      // 3. Build state.profile — === M2: lat/lng included for hover mapping ===
+      state.profile = samples.map((s, i) => ({
+        distKm: s.cumMeters / 1000,
+        elevM:  elevations[i],
+        lat:    s.lat,
+        lng:    s.lng,
+      }));
+
+      setStatus("");
+
+      // 4. Draw chart
+      drawProfileChart();
+      // === M3 === render summary stats after chart is drawn
+      renderStats();
+
+    } catch (err) {
+      setStatus("오류: " + err.message, true);
+      document.getElementById("chart-panel").style.display = "none";
+      // === M5 === panel hidden again; re-expand map
+      requestAnimationFrame(() => map.invalidateSize());
+    } finally {
+      setBtnDisabled(false);
+    }
+  }
+
+  // ─── Canvas chart ─────────────────────────────────────────────────────────────
+
+  /**
+   * Draw the elevation profile onto #elevation-canvas using state.profile.
+   * Computes and stores state.chartGeom with pixel-mapping functions so M2 can
+   * overlay a hover marker without re-deriving the geometry.
+   *
+   * state.chartGeom = {
+   *   marginL, marginR, marginT, marginB,  // pixel margins (logical px)
+   *   drawW, drawH,                         // drawable area size (logical px)
+   *   xScale(distKm) -> logical px,
+   *   yScale(elevM)  -> logical px,
+   *   minElev, maxElev, minDist, maxDist,
+   * }
+   */
+  function drawProfileChart() {
+    if (!state.profile || state.profile.length === 0) return;
+
+    const canvas = document.getElementById("elevation-canvas");
+    const dpr    = window.devicePixelRatio || 1;
+    const cssW   = canvas.parentElement.clientWidth - 32; // account for panel padding
+    const cssH   = CHART_CSS_HEIGHT;
+
+    // Set backing-store dimensions for HiDPI
+    canvas.style.width  = cssW + "px";
+    canvas.style.height = cssH + "px";
+    canvas.width  = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr); // all drawing in logical px from here
+
+    // Margins (logical px)
+    const marginL = 56;
+    const marginR = 18;
+    const marginT = 14;
+    const marginB = 32;
+    const drawW   = cssW - marginL - marginR;
+    const drawH   = cssH - marginT - marginB;
+
+    // Data extents
+    const distValues = state.profile.map((p) => p.distKm);
+    const elevValues = state.profile.map((p) => p.elevM);
+    const minDist = distValues[0];
+    const maxDist = distValues[distValues.length - 1];
+    const minElev = Math.min(...elevValues);
+    const maxElev = Math.max(...elevValues);
+
+    // Padding so the line doesn't touch top/bottom edge
+    const elevPad = (maxElev - minElev) * 0.12 || 10;
+    const elevLo  = minElev - elevPad;
+    const elevHi  = maxElev + elevPad;
+
+    // Pixel-mapping functions (logical px)
+    const xScale = (distKm) =>
+      marginL + ((distKm - minDist) / (maxDist - minDist || 1)) * drawW;
+    const yScale = (elevM) =>
+      marginT + drawH - ((elevM - elevLo) / (elevHi - elevLo || 1)) * drawH;
+
+    // Store geometry for M2
+    state.chartGeom = {
+      marginL, marginR, marginT, marginB,
+      drawW, drawH,
+      xScale, yScale,
+      minElev, maxElev,
+      minDist, maxDist,
+    };
+
+    // ── Clear ────────────────────────────────────────────────────────────────
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    // ── Light gridlines ──────────────────────────────────────────────────────
+    const yTickCount = 4;
+    ctx.strokeStyle = "#e0e0e0";
+    ctx.lineWidth   = 1;
+    for (let i = 0; i <= yTickCount; i++) {
+      const elev = elevLo + (i / yTickCount) * (elevHi - elevLo);
+      const y = yScale(elev);
+      ctx.beginPath();
+      ctx.moveTo(marginL, y);
+      ctx.lineTo(marginL + drawW, y);
+      ctx.stroke();
+    }
+
+    // ── Filled area ──────────────────────────────────────────────────────────
+    const grad = ctx.createLinearGradient(0, marginT, 0, marginT + drawH);
+    grad.addColorStop(0,   "rgba(26, 115, 232, 0.35)");
+    grad.addColorStop(1,   "rgba(26, 115, 232, 0.04)");
+
+    ctx.beginPath();
+    ctx.moveTo(xScale(state.profile[0].distKm), yScale(state.profile[0].elevM));
+    for (let i = 1; i < state.profile.length; i++) {
+      ctx.lineTo(xScale(state.profile[i].distKm), yScale(state.profile[i].elevM));
+    }
+    // Close down to baseline
+    ctx.lineTo(xScale(maxDist), marginT + drawH);
+    ctx.lineTo(xScale(minDist), marginT + drawH);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // ── Elevation line ───────────────────────────────────────────────────────
+    ctx.beginPath();
+    ctx.moveTo(xScale(state.profile[0].distKm), yScale(state.profile[0].elevM));
+    for (let i = 1; i < state.profile.length; i++) {
+      ctx.lineTo(xScale(state.profile[i].distKm), yScale(state.profile[i].elevM));
+    }
+    ctx.strokeStyle = "#1a73e8";
+    ctx.lineWidth   = 2;
+    ctx.lineJoin    = "round";
+    ctx.stroke();
+
+    // ── Y-axis ticks & labels ────────────────────────────────────────────────
+    ctx.fillStyle   = "#555";
+    ctx.font        = "10px -apple-system, sans-serif";
+    ctx.textAlign   = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= yTickCount; i++) {
+      const elev = elevLo + (i / yTickCount) * (elevHi - elevLo);
+      const y    = yScale(elev);
+      ctx.fillText(Math.round(elev) + "m", marginL - 4, y);
+      // tick mark
+      ctx.strokeStyle = "#aaa";
+      ctx.lineWidth   = 1;
+      ctx.beginPath();
+      ctx.moveTo(marginL - 3, y);
+      ctx.lineTo(marginL, y);
+      ctx.stroke();
+    }
+
+    // ── X-axis ticks & labels ────────────────────────────────────────────────
+    ctx.fillStyle    = "#555";
+    ctx.textAlign    = "center";
+    ctx.textBaseline = "top";
+    const xTickCount = Math.min(6, Math.floor(drawW / 55));
+    for (let i = 0; i <= xTickCount; i++) {
+      const dist = minDist + (i / xTickCount) * (maxDist - minDist);
+      const x    = xScale(dist);
+      ctx.fillText(dist.toFixed(1) + "km", x, marginT + drawH + 5);
+      ctx.strokeStyle = "#aaa";
+      ctx.lineWidth   = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, marginT + drawH);
+      ctx.lineTo(x, marginT + drawH + 3);
+      ctx.stroke();
+    }
+
+    // ── Axes ────────────────────────────────────────────────────────────────
+    ctx.strokeStyle = "#bbb";
+    ctx.lineWidth   = 1;
+    ctx.beginPath();
+    ctx.moveTo(marginL, marginT);
+    ctx.lineTo(marginL, marginT + drawH);
+    ctx.lineTo(marginL + drawW, marginT + drawH);
+    ctx.stroke();
+
+    // ── Min / Max elevation labels ───────────────────────────────────────────
+    const minIdx = elevValues.indexOf(minElev);
+    const maxIdx = elevValues.indexOf(maxElev);
+    const labelStyle = (color) => { ctx.fillStyle = color; ctx.font = "bold 10px -apple-system, sans-serif"; };
+
+    // Max label
+    labelStyle("#d93025");
+    ctx.textAlign    = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText("▲ " + Math.round(maxElev) + "m",
+      Math.min(Math.max(xScale(state.profile[maxIdx].distKm), marginL + 20), marginL + drawW - 20),
+      yScale(maxElev) - 2);
+
+    // Min label
+    labelStyle("#1a73e8");
+    ctx.textBaseline = "top";
+    ctx.fillText("▼ " + Math.round(minElev) + "m",
+      Math.min(Math.max(xScale(state.profile[minIdx].distKm), marginL + 20), marginL + drawW - 20),
+      yScale(minElev) + 2);
+  }
+
+  // ─── Resize: redraw chart + invalidate map on window resize ──────────────────
+  // === M5 ===
+
+  window.addEventListener("resize", () => {
+    map.invalidateSize();
+    if (state.profile) drawProfileChart();
+  });
+
+  // ─── Button bindings (M1) ─────────────────────────────────────────────────────
+
+  document.getElementById("btn-profile").addEventListener("click", buildElevationProfile);
+  document.getElementById("btn-chart-close").addEventListener("click", () => {
+    document.getElementById("chart-panel").style.display = "none";
+    // === M5 === panel hidden; map expands
+    requestAnimationFrame(() => map.invalidateSize());
+  });
+
+  // =============================================================================
+  // === M2: Chart hover ↔ map marker + reverse polyline hover ===================
+  // =============================================================================
+
+  // ─── Step 0: interpolate position from distance ───────────────────────────────
+
+  /**
+   * Given a distKm value, linearly interpolate lat/lng/elevM from state.profile.
+   * Returns { lat, lng, elevM } or null if no profile.
+   */
+  function profilePosAtDist(distKm) {
+    const prof = state.profile;
+    if (!prof || prof.length === 0) return null;
+
+    // Clamp to ends
+    if (distKm <= prof[0].distKm) {
+      return { lat: prof[0].lat, lng: prof[0].lng, elevM: prof[0].elevM };
+    }
+    if (distKm >= prof[prof.length - 1].distKm) {
+      const last = prof[prof.length - 1];
+      return { lat: last.lat, lng: last.lng, elevM: last.elevM };
+    }
+
+    // Binary search for the bracketing pair
+    let lo = 0;
+    let hi = prof.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (prof[mid].distKm <= distKm) lo = mid;
+      else hi = mid;
+    }
+
+    const a = prof[lo];
+    const b = prof[hi];
+    const t = (distKm - a.distKm) / (b.distKm - a.distKm);
+    return {
+      lat:   a.lat   + t * (b.lat   - a.lat),
+      lng:   a.lng   + t * (b.lng   - a.lng),
+      elevM: a.elevM + t * (b.elevM - a.elevM),
+    };
+  }
+
+  // ─── Step 3: reusable hover marker ───────────────────────────────────────────
+
+  // state.hoverMarker — lazily created, never recreated.
+  state.hoverMarker = null;
+
+  /**
+   * Move the hover marker to pos {lat, lng}, or hide it when pos is null.
+   * Creates the marker on first call.
+   */
+  function setHoverMarker(pos) {
+    if (!pos) {
+      if (state.hoverMarker) {
+        map.removeLayer(state.hoverMarker);
+        state.hoverMarker._onMap = false;
+      }
+      return;
+    }
+
+    if (!state.hoverMarker) {
+      state.hoverMarker = L.circleMarker([pos.lat, pos.lng], {
+        radius:      6,
+        color:       "#ffffff",
+        weight:      2,
+        fillColor:   "#e8541a",
+        fillOpacity: 1,
+        interactive: false,
+      });
+      state.hoverMarker._onMap = false;
+    }
+
+    if (!state.hoverMarker._onMap) {
+      state.hoverMarker.addTo(map);
+      state.hoverMarker._onMap = true;
+    }
+    state.hoverMarker.setLatLng([pos.lat, pos.lng]);
+  }
+
+  // ─── Step 2: chart guideline overlay ─────────────────────────────────────────
+
+  /**
+   * Redraw the full chart then overlay a vertical guideline + dot + label
+   * at the given distKm position.
+   */
+  function drawHoverGuide(distKm) {
+    if (!state.chartGeom || !state.profile) return;
+    drawProfileChart(); // full redraw first (cheap for ≤400 pts)
+
+    const pos = profilePosAtDist(distKm);
+    if (!pos) return;
+
+    const { marginL, marginT, marginB, drawW, drawH, xScale, yScale } = state.chartGeom;
+    const canvas = document.getElementById("elevation-canvas");
+    const dpr    = window.devicePixelRatio || 1;
+    const ctx    = canvas.getContext("2d");
+
+    ctx.save();
+
+    const x = xScale(distKm);
+    const y = yScale(pos.elevM);
+    const plotBottom = marginT + drawH;
+
+    // Vertical guideline
+    ctx.strokeStyle = "rgba(232, 84, 26, 0.7)";
+    ctx.lineWidth   = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, marginT);
+    ctx.lineTo(x, plotBottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Dot on the curve
+    ctx.beginPath();
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.fillStyle   = "#e8541a";
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth   = 2;
+    ctx.stroke();
+
+    // Label near the top
+    const label = distKm.toFixed(2) + "km / " + Math.round(pos.elevM) + "m";
+    ctx.font      = "bold 11px -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    const labelX = Math.min(Math.max(x, marginL + 36), marginL + drawW - 36);
+    const labelY = marginT + 2;
+
+    // Background pill
+    const tw = ctx.measureText(label).width + 10;
+    ctx.fillStyle = "rgba(232, 84, 26, 0.88)";
+    const rr = 4;
+    ctx.beginPath();
+    ctx.roundRect(labelX - tw / 2, labelY, tw, 17, rr);
+    ctx.fill();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, labelX, labelY + 3);
+
+    ctx.restore();
+  }
+
+  // ─── Step 1: canvas pointer events ───────────────────────────────────────────
+
+  (function attachCanvasHover() {
+    const canvas = document.getElementById("elevation-canvas");
+
+    function handlePointerMove(clientX) {
+      if (!state.chartGeom || !state.profile) return;
+      const { marginL, drawW, minDist, maxDist } = state.chartGeom;
+      const rect = canvas.getBoundingClientRect();
+      const x    = clientX - rect.left;
+      let distKm = minDist + ((x - marginL) / drawW) * (maxDist - minDist);
+      distKm = Math.max(minDist, Math.min(maxDist, distKm));
+
+      const pos = profilePosAtDist(distKm);
+      if (!pos) return;
+
+      setHoverMarker(pos);
+      drawHoverGuide(distKm);
+    }
+
+    function handlePointerLeave() {
+      setHoverMarker(null);
+      if (state.profile) drawProfileChart();
+    }
+
+    canvas.addEventListener("mousemove", (e) => handlePointerMove(e.clientX));
+    canvas.addEventListener("mouseleave", handlePointerLeave);
+
+    canvas.addEventListener("touchmove", (e) => {
+      e.preventDefault();
+      if (e.touches.length > 0) handlePointerMove(e.touches[0].clientX);
+    }, { passive: false });
+
+    canvas.addEventListener("touchend",    handlePointerLeave);
+    canvas.addEventListener("touchcancel", handlePointerLeave);
+  })();
+
+  // ─── Step 4: polyline hover → chart guideline ─────────────────────────────────
+
+  /**
+   * Attach / re-attach mousemove + mouseout handlers to state.polyline.
+   * Called by redraw() every time the polyline is created or updated.
+   */
+  function attachPolylineHover() {
+    if (!state.polyline) return;
+
+    // Remove any previous listeners cleanly by replacing with fresh ones
+    state.polyline.off("mousemove mouseout");
+
+    state.polyline.on("mousemove", (e) => {
+      if (!state.profile) return;
+      const ll = e.latlng;
+
+      // Find nearest profile entry by squared-degree distance
+      let bestIdx = 0;
+      let bestDist2 = Infinity;
+      for (let i = 0; i < state.profile.length; i++) {
+        const p = state.profile[i];
+        const d2 = (p.lat - ll.lat) ** 2 + (p.lng - ll.lng) ** 2;
+        if (d2 < bestDist2) { bestDist2 = d2; bestIdx = i; }
+      }
+
+      const entry = state.profile[bestIdx];
+      drawHoverGuide(entry.distKm);
+      setHoverMarker({ lat: entry.lat, lng: entry.lng });
+    });
+
+    state.polyline.on("mouseout", () => {
+      setHoverMarker(null);
+      if (state.profile) drawProfileChart();
+    });
+  }
+
+  // =============================================================================
+  // === M3: Summary statistics + estimated finish time ==========================
+  // =============================================================================
+
+  // Tunable constants — adjust here to change behaviour globally
+  const MIN_ELEV_DELTA_M = 2;   // ignore elevation wiggles below this (noise filter)
+  const GAIN_SEC_PER_M   = 6;   // seconds added per metre of cumulative climb (Naismith-ish for running)
+
+  // ─── computeStats ─────────────────────────────────────────────────────────────
+
+  /**
+   * Reads state.profile and returns a stats object, or null if no profile.
+   * Gain/loss use a noise-filtered reference method: wiggles < MIN_ELEV_DELTA_M
+   * are ignored, but sustained slow climbs still accumulate correctly.
+   */
+  function computeStats() {
+    const profile = state.profile;
+    if (!profile || profile.length === 0) return null;
+
+    const totalKm = profile[profile.length - 1].distKm;
+
+    let gainM = 0;
+    let lossM = 0;
+    let ref = profile[0].elevM;
+
+    for (let i = 1; i < profile.length; i++) {
+      const delta = profile[i].elevM - ref;
+      if (delta >= MIN_ELEV_DELTA_M) {
+        gainM += delta;
+        ref = profile[i].elevM;
+      } else if (delta <= -MIN_ELEV_DELTA_M) {
+        lossM += -delta;
+        ref = profile[i].elevM;
+      }
+    }
+
+    const elevValues = profile.map((p) => p.elevM);
+    const maxElev = Math.max(...elevValues);
+    const minElev = Math.min(...elevValues);
+    const avgGradePct = totalKm > 0 ? (gainM / (totalKm * 1000)) * 100 : 0;
+
+    return { totalKm, gainM, lossM, maxElev, minElev, avgGradePct };
+  }
+
+  // === Change A === paceToSecPerKm reads #pace-min and #pace-sec ───────────────
+
+  /**
+   * Reads the split 분/초 inputs and returns seconds-per-km, or null if invalid.
+   * Valid: min ≥ 0 integer, sec 0..59 integer, total > 0.
+   */
+  function paceToSecPerKm() {
+    const minVal = parseInt(document.getElementById("pace-min").value, 10);
+    const secVal = parseInt(document.getElementById("pace-sec").value, 10);
+    if (!Number.isInteger(minVal) || !Number.isInteger(secVal)) return null;
+    if (minVal < 0 || secVal < 0 || secVal > 59) return null;
+    const total = minVal * 60 + secVal;
+    return total > 0 ? total : null;
+  }
+
+  // === Change A === pace read-back formatted as "N분 SS초" ─────────────────────
+
+  function formatPaceReadback(secPerKm) {
+    if (secPerKm === null) return "";
+    const m = Math.floor(secPerKm / 60);
+    const s = secPerKm % 60;
+    return m + "분 " + String(s).padStart(2, "0") + "초/km";
+  }
+
+  // ─── estimateTimeSec ──────────────────────────────────────────────────────────
+
+  /** Returns total estimated seconds. One-line formula; no per-grade model. */
+  function estimateTimeSec(stats, flatSecPerKm) {
+    return stats.totalKm * flatSecPerKm + stats.gainM * GAIN_SEC_PER_M;
+  }
+
+  // ─── formatDuration ───────────────────────────────────────────────────────────
+
+  /** Formats seconds → "H:MM:SS" or "M:SS" (hours omitted when 0). */
+  function formatDuration(sec) {
+    sec = Math.round(sec);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const mm = String(m).padStart(h > 0 ? 2 : 1, "0");
+    const ss = String(s).padStart(2, "0");
+    return h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss;
+  }
+
+  // ─── renderStats ─────────────────────────────────────────────────────────────
+
+  /** Fills the stats panel DOM from computeStats() + pace inputs. */
+  function renderStats() {
+    const stats = computeStats();
+    if (!stats) return;
+
+    document.getElementById("stat-total-km").textContent  = stats.totalKm.toFixed(2) + " km";
+    document.getElementById("stat-gain").textContent      = Math.round(stats.gainM) + " m";
+    document.getElementById("stat-loss").textContent      = Math.round(stats.lossM) + " m";
+    document.getElementById("stat-max-elev").textContent  = Math.round(stats.maxElev) + " m";
+    document.getElementById("stat-min-elev").textContent  = Math.round(stats.minElev) + " m";
+    document.getElementById("stat-avg-grade").textContent = stats.avgGradePct.toFixed(1) + " %";
+
+    // === Change A === use split pace fields + show read-back
+    const flatSecKm = paceToSecPerKm();
+    document.getElementById("pace-readback").textContent = formatPaceReadback(flatSecKm);
+
+    const timeEl = document.getElementById("finish-time-display");
+    if (flatSecKm !== null) {
+      const sec = estimateTimeSec(stats, flatSecKm);
+      timeEl.textContent = "예상 완주: " + formatDuration(sec);
+    } else {
+      timeEl.textContent = "예상 완주: —";
+    }
+
+    document.getElementById("stats-panel").style.display = "block";
+  }
+
+  // === Change A === wire input events on BOTH pace fields ──────────────────────
+
+  document.getElementById("pace-min").addEventListener("input", () => {
+    if (!state.profile) return;
+    renderStats();
+  });
+  document.getElementById("pace-sec").addEventListener("input", () => {
+    if (!state.profile) return;
+    renderStats();
+  });
+
+  // === M3 end ===
+
+  // === M2 end ===
+</script>
+</body>
+</html>
